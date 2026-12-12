@@ -1432,7 +1432,9 @@
     }
 
     /* ── Print styles ─────────────────────────────────── */
+    .report-links { display: none; }
     @media print {
+      .report-links, .report-links a { display: block; overflow-wrap: anywhere; margin-top: 6px; }
       #header, #sidebar, #sidebar-toggle, #sidebar-overlay, #time-bar, #overlays-popover, #overlay-legend,
       #map-burden-legend, #methods-modal,
       #wind-widget, #aqi-widget, #temp-widget, #weather-loc-wrap, #compare-chip, #share-toast,
@@ -2031,7 +2033,7 @@ body.welcome-active #map { filter: brightness(.78) saturate(.85) !important; }
           };
           var apply = function () {
             var isMobile = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
-            if (isMobile && !dismissed) {
+            if (isMobile && !dismissed && !/\/bg=\d{12}(?:\/|$)/.test(location.hash)) {
               if (card.parentNode !== document.body) document.body.appendChild(card);
               card.classList.add('welcome-overlay');
               card.style.display = '';
@@ -2675,23 +2677,9 @@ body.welcome-active #map { filter: brightness(.78) saturate(.85) !important; }
       <details>
         <summary>How Pollution Burden (EB) is scored</summary>
         <div>
-          <p>Pollution Burden is a weighted mean of 10 EPA EJScreen state percentiles, rescaled to a 0–10 range. Higher weight = more influence on the score. Exact weights from <code>ejscreen_pipeline.py</code>:</p>
-          <table class="weight-tbl">
-            <thead><tr><th>Indicator</th><th>Weight</th></tr></thead>
-            <tbody>
-              <tr><td>PM2.5</td><td>1.2</td></tr>
-              <tr><td>Ozone</td><td>1.0</td></tr>
-              <tr><td>Diesel PM</td><td>1.2</td></tr>
-              <tr><td>Air-toxics cancer risk</td><td>1.2</td></tr>
-              <tr><td>Respiratory hazard</td><td>1.0</td></tr>
-              <tr><td>Traffic proximity</td><td>1.0</td></tr>
-              <tr><td>NPL Superfund proximity</td><td>0.9</td></tr>
-              <tr><td>RMP proximity</td><td>0.9</td></tr>
-              <tr><td>TSDF proximity</td><td>0.8</td></tr>
-              <tr><td>Wastewater discharge</td><td>0.8</td></tr>
-            </tbody>
-          </table>
-          <p style="margin-top:8px"><code>EB = min(10, max(0, Σ(value × weight) / Σ(weights) / 10))</code></p>
+          <p>For each neighborhood and year, we average the available Delaware percentile ranks from EPA EJScreen and divide by 10. Each available measure counts equally. Missing measures stay out of the average. For example, an average rank of 70 gives a score of 7 out of 10.</p>
+          <p>The ten possible measures cover fine particles, ozone, diesel particles, air toxics cancer risk, respiratory hazards, traffic, proximity to Superfund sites, chemical accident prevention facilities and hazardous waste facilities, and wastewater discharge.</p>
+          <p>We list the highest ranks first. This comparison cannot tell us how much pollution an individual breathed or which facility caused it.</p>
         </div>
       </details>
       <details>
@@ -5499,6 +5487,7 @@ map.on('load', async () => {
   // Hide loading overlay on success — also clear the failure flag so a future
   // load failure within this session can again get one auto-reload retry.
   window._mapDataLoaded = true;
+  window.dispatchEvent(new Event('cc4ej-data-ready'));
   try { sessionStorage.removeItem('_mapDataFailed'); } catch (_) {}
   document.getElementById('map-loading').classList.add('hidden');
 
@@ -7440,10 +7429,20 @@ document.getElementById('info-methods-detail').innerHTML = '';
 
   // Impact description
   const descEl = document.getElementById('info-score-desc');
-  if (!isNaN(ebNum)) {
-    descEl.textContent = ebImpact(ebNum);
-    descEl.style.display = '';
+  descEl.textContent = describeBurden(props);
+  descEl.style.display = '';
+  const reportLinks = document.createElement('div');
+  reportLinks.className = 'report-links';
+  for (const [label, url] of [
+    ['Reopen this neighborhood in ' + currentYear, neighborhoodLink(props, geom, currentYear)],
+    ['Data and methods', publicMap + 'data_sources.html']
+  ]) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.textContent = label + ' — ' + url;
+    reportLinks.appendChild(link);
   }
+  descEl.appendChild(reportLinks);
 
   // Climate section — observed (pre-today) and projected (post-today) are
   // mutually exclusive; each renderer self-guards on currentYear.
@@ -7727,7 +7726,7 @@ function showClaymontPanel() {
   panel.querySelector('#info-eb').style.color   = '#b30000';
   panel.querySelector('#info-sv').textContent  = 'High';
   panel.querySelector('#info-sv').style.color   = '#9e4f9e';
-  document.getElementById('info-score-desc').textContent = ebImpact(7.8);
+  document.getElementById('info-score-desc').textContent = 'Higher scores mean higher pollution indicators compared with other Delaware neighborhoods. Select a neighborhood to see its individual measures.';
   document.getElementById('info-score-desc').style.display = '';
 
   panel.querySelector('#info-geoid').textContent = '19703';
@@ -9196,13 +9195,40 @@ function buildMethodsDetail(props) {
   `;
 }
 
-function ebImpact(v) {
-  if (v >= 8) return 'This neighborhood is among the most polluted in Delaware. Residents face serious, documented health risks from multiple overlapping sources — elevated cancer rates, asthma, and cardiovascular disease are all associated with long-term exposure at this level.';
-  if (v >= 7) return 'This neighborhood carries a very high pollution burden. Children and elderly residents face elevated risk of asthma, lung disease, and cancer. Cumulative exposure from multiple sources adds up even when no single source is illegal.';
-  if (v >= 6) return 'Pollution burden is significantly above the state average. Residents are more likely to develop respiratory problems, heart disease, and other conditions linked to long-term environmental exposure.';
-  if (v >= 4) return 'Moderate pollution burden — above average statewide. People with asthma or other existing conditions may notice effects. Long-term exposure is a concern, especially for children.';
-  if (v >= 2) return 'Below-average pollution burden. Some industrial or traffic exposure, but generally within safer ranges for most residents.';
-  return 'Low pollution burden. Few significant sources nearby. Air and water quality is generally within safe limits.';
+const burdenIndicators = [
+  ['p_pm25', 'fine particle pollution'], ['p_ozone', 'ozone'],
+  ['p_dslpm', 'diesel particles'], ['p_cancer', 'air toxics cancer risk'],
+  ['p_resp', 'respiratory hazards'], ['p_ptraf', 'nearby traffic'],
+  ['p_pnpl', 'proximity to Superfund sites'], ['p_prmp', 'proximity to facilities covered by EPA’s Risk Management Program'],
+  ['p_ptsdf', 'proximity to hazardous waste facilities'], ['p_pwdis', 'wastewater discharge']
+];
+
+function describeBurden(props) {
+  if (props.eb == null || !Number.isFinite(Number(props.eb))) {
+    return 'No pollution burden score is available for this neighborhood in this view. Missing data does not mean zero pollution.';
+  }
+  const ranks = burdenIndicators.map(([key, label]) => ({label, rank: props[key]}))
+    .filter(({rank}) => rank != null && rank !== '' && Number(rank) >= 0 && Number(rank) <= 100)
+    .sort((a,b) => b.rank - a.rank);
+  const intro = 'Higher scores mean higher pollution indicators compared with other Delaware neighborhoods.';
+  const limit = 'The score cannot predict anyone’s personal health risk.';
+  const mean = ranks.reduce((sum, item) => sum + Number(item.rank), 0) / ranks.length;
+  if (!ranks.length || Math.abs(mean / 10 - Number(props.eb)) > 0.0051) {
+    return intro + ' We can’t verify the breakdown for this score. ' + limit;
+  }
+  const top = ranks.slice(0, 3).filter(item => Number(item.rank) > 0);
+  const details = top.length
+    ? ' Highest ranks out of 100 include ' + top.map(item => item.label + ' (' + Number(item.rank) + ')').join(', ') + '.'
+    : '';
+  return intro + ' This score averages ' + ranks.length + ' of 10 measures.' + details + ' ' + limit;
+}
+
+const publicMap = 'https://cc4ej-ci-map.vercel.app/';
+function neighborhoodLink(props, geom, year) {
+  const [lat, lng] = geomCentroid(geom);
+  if (!props.GEOID || !Number.isFinite(lat) || !Number.isFinite(lng)) return publicMap;
+  const view = lng.toFixed(5) + ',' + lat.toFixed(5) + ',13';
+  return publicMap + '#' + view + '/y=' + year + '/s=' + scenario + '/bg=' + encodeURIComponent(props.GEOID);
 }
 
 function facImpact(w) {
@@ -9685,7 +9711,8 @@ ${citeLines || '  (no asset citations in range)'}
 Generated: ${date}
 Slider view year: ${viewYear}  (Air: ${airNote} · Demographics: ${demoNote})
 Source: CC4EJ Environmental Justice Map · cc4ej.org
-Data methodology: https://cc4ej.org/ci-map/data-sources
+Reopen this neighborhood: ${neighborhoodLink(props, _currentInfoGeom, viewYear)}
+Data methodology: ${publicMap}data_sources.html
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 LOCATION
@@ -9698,7 +9725,9 @@ Population:       ${pop}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 CUMULATIVE BURDEN SCORES (0–10 scale)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Pollution Burden (EPA EJScreen):  ${eb} / 10
+Pollution Burden (EPA EJScreen):  ${eb === 'N/A' ? eb : eb + ' / 10'}
+${describeBurden(props)}
+
 Social Vulnerability:             ${sv} / 10
 Combined Burden Index:            ${cbVal} / 10
   (Combined = √(Pollution × Vulnerability), same logic as CalEnviroScreen)
@@ -9777,7 +9806,7 @@ ${climateBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 DATA SOURCES & VERIFICATION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-• EPA EJScreen 2023 (ACS 2017–2021 base)
+• EPA EJScreen pollution indicators — ${airNote}
   https://ejscreen.epa.gov
 • CDC PLACES 2022 (BRFSS health outcomes)
   https://www.cdc.gov/places
@@ -10352,7 +10381,7 @@ if ('serviceWorker' in navigator) {
   };
 
   const writeHash = () => {
-    if (restoring) return;
+    if (restoring || !window._mapDataLoaded) return;
     const c = map.getCenter();
     const z = map.getZoom();
     const segs = [`${c.lng.toFixed(4)},${c.lat.toFixed(4)},${z.toFixed(2)}`];
@@ -10392,40 +10421,18 @@ if ('serviceWorker' in navigator) {
     restoring = true;
     try {
       map.jumpTo({ center: [initial.lng, initial.lat], zoom: initial.zoom });
-      if (initial.y && typeof jumpToYear === 'function') {
-        const y = parseInt(initial.y, 10);
-        if (Number.isFinite(y)) {
-          // Defer until map style + data load so the year-jump takes effect.
-          map.once('idle', () => { try { jumpToYear(y); } catch (_) {} });
-        }
-      }
-      if (initial.s && typeof setScenario === 'function') {
-        map.once('idle', () => { try { setScenario(initial.s); } catch (_) {} });
-      }
-      if (initial.bg) {
-        // After data load, find the BG feature and open showInfo for it.
-        // Source name is 'blockgroups' (registered at map.addSource above);
-        // querySourceFeatures only returns currently-loaded tiles, so we
-        // also fall back to walking the source's _data.features array
-        // which is always populated for our static GeoJSON source.
-        map.once('idle', () => {
-          try {
-            let hit = null;
-            const tileFeats = map.querySourceFeatures('blockgroups') || [];
-            hit = tileFeats.find(f => String(f.properties.GEOID) === String(initial.bg));
-            if (!hit) {
-              const src = map.getSource('blockgroups');
-              const data = src && src._data;
-              if (data && data.features) {
-                hit = data.features.find(f => String(f.properties.GEOID) === String(initial.bg));
-              }
-            }
-            if (hit && typeof showInfo === 'function') {
-              showInfo(hit.properties, hit.geometry);
-            }
-          } catch (_) {}
-        });
-      }
+      // Mapbox can go idle before the asynchronous neighborhood data arrives.
+      const restoreSelection = () => {
+        if (initial.y && Number.isInteger(Number(initial.y))) jumpToYear(Number(initial.y));
+        if (initial.s) setScenario(initial.s);
+        if (!initial.bg) return;
+        const hit = _bgGeoJson.features.find(f => String(f.properties.GEOID) === initial.bg);
+        if (!hit) return;
+        showInfo(hit.properties, hit.geometry);
+        scheduleWrite();
+      };
+      if (window._mapDataLoaded) restoreSelection();
+      else window.addEventListener('cc4ej-data-ready', restoreSelection, {once: true});
     } finally {
       // Allow the move-end listener to start writing again after a tick.
       setTimeout(() => { restoring = false; }, 600);
