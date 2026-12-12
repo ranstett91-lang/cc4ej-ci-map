@@ -7889,24 +7889,14 @@ function buildTriReleaseHTML(trifid, year) {
   const lbsNow   = resolved != null ? Number(yearMap[String(resolved)]) : 0;
   const rosterRow = (triFacilities && triFacilities.facilities)
     ? (triFacilities.facilities[trifid] || {}) : {};
-  // Axis bounds come from the actual yearMap we just looked up \u2014 this
-  // keeps the polyline, marker x-position, and axis labels in lock-step
-  // even if the roster row is stale or disagrees after a partial refetch
-  // merge. Display text prefers the roster's first/last_year but falls
-  // back to the actual data range.
   const firstYear = years[0];
   const lastYear  = years[years.length - 1];
-  const displayFirst = rosterRow.first_year || firstYear;
-  const displayLast  = rosterRow.last_year  || lastYear;
   const lifetime  = rosterRow.total_lbs != null
     ? Number(rosterRow.total_lbs)
     : years.reduce((sum, y) => sum + (Number(yearMap[String(y)]) || 0), 0);
   const topChems  = Array.isArray(rosterRow.top_chemicals)
     ? rosterRow.top_chemicals.slice(0, 5) : [];
 
-  // Sparkline geometry. Fixed viewBox so it scales responsively; one
-  // lookup per year in the full observed range so gaps (missing years)
-  // collapse in the x-axis rather than leaving visual holes.
   const W = 240, H = 34, PAD_X = 4, PAD_Y = 4;
   const xMin = firstYear, xMax = lastYear;
   const xSpan = Math.max(1, xMax - xMin);
@@ -7920,25 +7910,29 @@ function buildTriReleaseHTML(trifid, year) {
     return (H - PAD_Y) - t * (H - 2 * PAD_Y);
   };
   const pts = years.map((y, i) => `${x(y).toFixed(1)},${yCoord(vals[i]).toFixed(1)}`);
-  // SVG polyline expects "x,y x,y ..." whitespace-separated.
-  const pathPts = pts.join(' ');
-  const markerX = resolved != null ? x(resolved).toFixed(1) : null;
-
-  const vintageNote = (resolved != null && resolved !== year)
-    ? `<span style="color:var(--muted);font-weight:400;font-size:.7rem;margin-left:4px">(reported in ${resolved}; nearest to ${year})</span>`
-    : '';
-  const outOfRange = (resolved == null)
-    ? `<span style="color:var(--muted);font-weight:400;font-size:.72rem">No TRI data for ${year}</span>`
-    : '';
-
-  const headlineNum = resolved != null
-    ? `<strong>${lbsNow.toLocaleString(undefined, {maximumFractionDigits: 0})} lbs</strong> reported to EPA TRI in ${resolved}`
-    : outOfRange;
+  // Connect only consecutive reports. Missing years are not zero releases.
+  const runs = [];
+  years.forEach((yr, i) => {
+    if (!i || yr !== years[i - 1] + 1) runs.push([]);
+    runs[runs.length - 1].push(pts[i]);
+  });
+  const series = runs.map(run => {
+    if (run.length > 1) return `<polyline points="${run.join(' ')}" fill="none" stroke="#2d6a4f" stroke-width="1.4" stroke-linecap="round"/>`;
+    const [cx, cy] = run[0].split(',');
+    return `<circle cx="${cx}" cy="${cy}" r="2" fill="#2d6a4f"/>`;
+  }).join('');
+  const markerX = x(resolved).toFixed(1);
+  const formatLbs = n => n > 0 && n < 0.5
+    ? '&lt;0.5' : n.toLocaleString(undefined, {maximumFractionDigits: 0});
+  const amount = `<strong>${formatLbs(lbsNow)} lbs</strong>`;
+  const headlineNum = resolved === year
+    ? `${amount} reported to EPA TRI in ${resolved}`
+    : `<strong>No TRI report for ${year}</strong><br>Nearest report (${resolved}) · ${amount}`;
 
   const topChemsLine = topChems.length
     ? `<div style="font-size:.72rem;color:#555;margin-top:3px;line-height:1.5">
          Top chemicals by lifetime lbs: ${topChems.map(c =>
-           `<span style="color:#333">${escHtml(c.name || '')}</span> <span style="color:var(--muted)">(${Number(c.lbs || 0).toLocaleString(undefined,{maximumFractionDigits:0})})</span>`
+           `<span style="color:#333">${escHtml(c.name || '')}</span> <span style="color:var(--muted)">(${formatLbs(Number(c.lbs || 0))})</span>`
          ).join(', ')}
        </div>`
     : '';
@@ -7947,19 +7941,22 @@ function buildTriReleaseHTML(trifid, year) {
   // + dot for the resolved year. aria-label lets screen readers see the
   // same info headerless users get.
   return `<div style="margin:0 0 10px 0;padding:8px 10px;background:#fafbf9;border:1px solid #e4e8e0;border-radius:6px">
-    <div style="font-size:.82rem;color:#333;line-height:1.45">${headlineNum}${vintageNote}</div>
+    <div style="font-size:.82rem;color:#333;line-height:1.45">${headlineNum}</div>
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
          style="width:100%;height:34px;margin-top:4px"
-         role="img" aria-label="EPA TRI release history sparkline, ${displayFirst} to ${displayLast}, lifetime ${lifetime.toLocaleString()} lbs">
-      <polyline points="${pathPts}" fill="none" stroke="#2d6a4f" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
-      ${markerX != null ? `<line x1="${markerX}" y1="${PAD_Y}" x2="${markerX}" y2="${H - PAD_Y}" stroke="#c0392b" stroke-width="1" stroke-dasharray="2,2"/>
-      <circle cx="${markerX}" cy="${yCoord(Math.log1p(Math.max(0, lbsNow)))}" r="2.6" fill="#c0392b"/>` : ''}
+         role="img" aria-label="EPA TRI release history sparkline, ${firstYear} to ${lastYear}, lifetime ${lifetime.toLocaleString()} lbs">
+      ${series}
+      <line x1="${markerX}" y1="${PAD_Y}" x2="${markerX}" y2="${H - PAD_Y}" stroke="#c0392b" stroke-width="1" stroke-dasharray="2,2"/>
+      <circle cx="${markerX}" cy="${yCoord(Math.log1p(Math.max(0, lbsNow)))}" r="2.6" fill="#c0392b"/>
     </svg>
     <div style="display:flex;justify-content:space-between;font-size:.68rem;color:var(--muted);margin-top:-2px">
-      <span>${displayFirst}</span><span>${displayLast}</span>
+      <span>${firstYear}</span><span>Log scale (lbs + 1)</span><span>${years.length > 1 ? lastYear : ''}</span>
+    </div>
+    <div style="font-size:.72rem;color:#555">
+      ${runs.length > 1 ? 'Gaps indicate missing reports. ' : ''}Red marks the report shown above.
     </div>
     <div style="font-size:.72rem;color:#555;margin-top:4px;line-height:1.5">
-      Reported ${displayFirst}\u2013${displayLast} \u00b7 Lifetime total: <strong>${lifetime.toLocaleString(undefined,{maximumFractionDigits:0})} lbs</strong>
+      Reported ${firstYear}\u2013${lastYear} \u00b7 Lifetime total: <strong>${formatLbs(lifetime)} lbs</strong>
       \u00b7 <a href="https://enviro.epa.gov/triexplorer/tri_release.facility" target="_blank" rel="noopener" style="color:var(--green)">TRI Explorer \u2197</a>
     </div>
     ${topChemsLine}
@@ -9976,9 +9973,22 @@ function toggleSidebar(forceState) {
   const panel = document.getElementById('info-panel');
   if (panel) {
     let startY = 0, startX = 0, dy = 0, dragging = false, startScrollTop = 0;
+    let tracking = false;
+    const cancelPanel = () => {
+      tracking = false;
+      if (!dragging) return;
+      dragging = false;
+      panel.classList.remove('dragging');
+      panel.style.transform = '';
+    };
+    document.addEventListener('touchstart', e => {
+      if (e.touches.length > 1) cancelPanel();
+    }, { passive: true });
     panel.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
       if (!isMobile() || !panel.classList.contains('visible')) return;
       const t = e.touches[0];
+      tracking = true;
       startY = t.clientY;
       startX = t.clientX;
       dy = 0;
@@ -9987,6 +9997,7 @@ function toggleSidebar(forceState) {
     }, { passive: true });
 
     panel.addEventListener('touchmove', (e) => {
+      if (!tracking || e.touches.length !== 1) return cancelPanel();
       if (!isMobile() || !panel.classList.contains('visible')) return;
       const t = e.touches[0];
       const deltaY = t.clientY - startY;
@@ -10005,6 +10016,7 @@ function toggleSidebar(forceState) {
     }, { passive: true });
 
     const endDrag = () => {
+      tracking = false;
       if (!dragging) return;
       dragging = false;
       panel.classList.remove('dragging');
@@ -10020,7 +10032,7 @@ function toggleSidebar(forceState) {
       dy = 0;
     };
     panel.addEventListener('touchend', endDrag);
-    panel.addEventListener('touchcancel', endDrag);
+    panel.addEventListener('touchcancel', cancelPanel);
   }
 
   // ── Sidebar: swipe right from edge to open, swipe left to close ──
@@ -10032,10 +10044,22 @@ function toggleSidebar(forceState) {
 
   let sStartX = 0, sStartY = 0, sDx = 0, sMode = null; // 'open' | 'close' | null
   let sidebarWidth = 0;
+  let pausedPan = null;
+  const resetSwipe = () => {
+    if (!sMode) return;
+    sidebar.classList.remove('dragging');
+    sidebar.style.transform = '';
+    overlay.style.opacity = '';
+    if (pausedPan) pausedPan.enable();
+    pausedPan = null;
+    sMode = null;
+    sDx = 0;
+  };
 
   const onStart = (e) => {
     if (!isMobile()) return;
     const t = e.touches[0];
+    if (e.touches.length !== 1) return resetSwipe();
     sStartX = t.clientX;
     sStartY = t.clientY;
     sDx = 0;
@@ -10053,7 +10077,8 @@ function toggleSidebar(forceState) {
   };
 
   const onMove = (e) => {
-    if (!sMode || !isMobile()) return;
+    if (!sMode) return;
+    if (!isMobile() || e.touches.length !== 1) return resetSwipe();
     const t = e.touches[0];
     const dx = t.clientX - sStartX;
     const dy = t.clientY - sStartY;
@@ -10082,7 +10107,10 @@ function toggleSidebar(forceState) {
     }
 
     if (sMode === 'open') {
-      if (typeof map !== 'undefined' && map.dragPan && map.dragPan.isEnabled()) map.dragPan.disable();
+      if (typeof map !== 'undefined' && map.dragPan && map.dragPan.isEnabled()) {
+        pausedPan = map.dragPan;
+        pausedPan.disable();
+      }
       sDx = Math.max(-sidebarWidth, Math.min(0, dx - sidebarWidth));
       sidebar.style.transform = `translateX(${sDx}px)`;
       overlay.classList.add('visible');
@@ -10095,29 +10123,17 @@ function toggleSidebar(forceState) {
   };
 
   const onEnd = () => {
-    if (!sMode || sMode === 'open-pending' || sMode === 'close-pending') {
-      sMode = null;
-      return;
-    }
-    sidebar.classList.remove('dragging');
-    sidebar.style.transform = '';
-    overlay.style.opacity = '';
-    if (typeof map !== 'undefined' && map.dragPan && !map.dragPan.isEnabled()) map.dragPan.enable();
-
-    if (sMode === 'open') {
-      const traveled = sDx + sidebarWidth; // distance moved right from -sidebarWidth
-      toggleSidebar(traveled > OPEN_THRESHOLD);
-    } else if (sMode === 'close') {
-      toggleSidebar(!(Math.abs(sDx) > CLOSE_THRESHOLD));
-    }
-    sMode = null;
-    sDx = 0;
+    const mode = sMode;
+    const dx = sDx;
+    resetSwipe();
+    if (mode === 'open') toggleSidebar(dx + sidebarWidth > OPEN_THRESHOLD);
+    if (mode === 'close') toggleSidebar(-dx <= CLOSE_THRESHOLD);
   };
 
   document.addEventListener('touchstart', onStart, { passive: true });
   document.addEventListener('touchmove', onMove, { passive: true });
   document.addEventListener('touchend', onEnd);
-  document.addEventListener('touchcancel', onEnd);
+  document.addEventListener('touchcancel', resetSwipe);
 })();
 
 if ('serviceWorker' in navigator) {
